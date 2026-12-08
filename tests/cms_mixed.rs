@@ -12,7 +12,7 @@
 //! | the signer's key                            | RustCrypto            |
 //! | the recipient's key, found through a source | OpenSSL               |
 //!
-//! A message is signed, enveloped to an RSA and an EC recipient, and unwrapped again.
+//! A message is signed, enveloped to an RSA and an EC recipient, then decrypted and verified.
 
 #![cfg(feature = "cms")]
 
@@ -22,12 +22,13 @@ use certval::PkiEnvironment;
 use certval_cms::{
     decrypt_content_rust_crypto, encrypt_key_transport_rust_crypto, CmsEnvironment,
     ContentEncryptionAlgorithm, EnvelopedDataBuilder, KeyAgreeRecipient, KeyAgreementAlgorithm,
-    KeyTransRecipient, KeyTransportAlgorithm, KeyWrapAlgorithm, Layer, SignedDataBuilder, Signer,
-    SignerPolicy, SingleRecipientCredential, SoftwareSigningKey,
+    KeyTransRecipient, KeyTransportAlgorithm, KeyWrapAlgorithm, SignedDataBuilder, Signer,
+    SignerPolicy, SoftwareSigningKey,
 };
 use certval_openssl::{OpenSslCrypto, OpenSslRecipientKey};
+use cms::content_info::ContentInfo;
 use const_oid::db::rfc5911::{ID_DATA, ID_SIGNED_DATA};
-use der::{Decode, Encode};
+use der::{Any, Decode, Encode};
 use getrandom::SysRng;
 use openssl::asn1::Asn1Time;
 use openssl::bn::BigNum;
@@ -150,22 +151,63 @@ fn one_message_through_providers_mixed_per_plug_point() {
         .build_content_info(&env, &mut rng)
         .unwrap();
 
-    // Unwrapped by the EC recipient, its key found through the source; the content decrypted by
-    // RustCrypto; the signature verified by OpenSSL.
-    let unwrapped = env
-        .unwrap_content_info(&enveloped, None, None, SignerPolicy::All)
-        .unwrap();
-    let [Layer::Enveloped(decrypted), Layer::Signed(verified)] = unwrapped.layers.as_slice() else {
-        panic!("expected an enveloped layer, then a signed one");
-    };
+    // Decrypted for the EC recipient, its key found through the source, the content decrypted by
+    // RustCrypto; then the SignedData inside it verified by OpenSSL.
+    let decrypted = env.decrypt_enveloped_data(&enveloped, None).unwrap();
     assert_eq!(decrypted.recipient_index, 1);
-    assert_eq!(verified.signers.len(), 1);
-    assert_eq!(unwrapped.content_type, ID_DATA);
-    assert_eq!(unwrapped.content, MESSAGE);
+    assert_eq!(decrypted.content_type, ID_SIGNED_DATA);
+    let verified = env
+        .verify_signed_data(
+            &inner(&decrypted.content),
+            None,
+            None,
+            SignerPolicy::AllMustVerify,
+        )
+        .unwrap();
+    assert_eq!(verified.verified_signers.len(), 1);
+    assert_eq!(verified.content_type, ID_DATA);
+    assert_eq!(verified.content, MESSAGE);
 
     // The RSA recipient decrypts it too, with its OpenSSL key passed directly.
-    let unwrapped = env
-        .unwrap_content_info(&enveloped, Some(&rsa_recipient), None, SignerPolicy::All)
+    let decrypted = env
+        .decrypt_enveloped_data(&enveloped, Some(&rsa_recipient))
         .unwrap();
-    assert_eq!(unwrapped.content, MESSAGE);
+    let verified = env
+        .verify_signed_data(
+            &inner(&decrypted.content),
+            None,
+            None,
+            SignerPolicy::AllMustVerify,
+        )
+        .unwrap();
+    assert_eq!(verified.content, MESSAGE);
+}
+
+/// The SignedData an EnvelopedData carried, back in a ContentInfo: nested content is the inner
+/// structure itself, its type given by the enclosing layer (RFC 5652, section 5.2).
+fn inner(signed_data: &[u8]) -> ContentInfo {
+    ContentInfo {
+        content_type: ID_SIGNED_DATA,
+        content: Any::from_der(signed_data).unwrap(),
+    }
+}
+
+/// A recipient credential source holding one credential, returned for an identifier that names its
+/// certificate.
+struct SingleRecipientCredential(certval_cms::SharedRecipientCredential);
+
+impl SingleRecipientCredential {
+    fn new(credential: certval_cms::SharedRecipientCredential) -> Self {
+        Self(credential)
+    }
+}
+
+impl certval_cms::RecipientCredentialSource for SingleRecipientCredential {
+    fn find_recipient_credential(
+        &self,
+        _env: &certval_cms::CmsEnvironment,
+        rid: &cms::enveloped_data::RecipientIdentifier,
+    ) -> certval_cms::Result<Option<certval_cms::SharedRecipientCredential>> {
+        Ok(certval_cms::recipient_matches(rid, self.0.certificate()).then(|| self.0.clone()))
+    }
 }

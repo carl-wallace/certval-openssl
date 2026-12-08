@@ -14,7 +14,8 @@ use certval_cms::{
     ContentEncryptionAlgorithm, ContentEncryptionOutput, ContentParameters, DecryptContent,
     EncryptContent, EncryptKem, EncryptKeyAgreement, EncryptKeyTransport, Error, GcmParameters,
     KdfAlgorithm, KemOutput, KeyAgreeOutput, KeyAgreementAlgorithm, KeyTransportAlgorithm,
-    KeyWrapAlgorithm, RecipientCredential, Result, SigningCredential, SigningKey,
+    KeyTransportOutput, KeyWrapAlgorithm, RecipientCredential, Result, SigningCredential,
+    SigningKey,
 };
 use const_oid::db::{
     fips203::{ID_ALG_ML_KEM_1024, ID_ALG_ML_KEM_512, ID_ALG_ML_KEM_768},
@@ -237,7 +238,7 @@ impl EncryptKeyTransport for OpenSslCrypto {
         alg: KeyTransportAlgorithm,
         spki: &SubjectPublicKeyInfoOwned,
         cek: &[u8],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<KeyTransportOutput> {
         // RFC 4055 restricts a key identified as id-RSASSA-PSS to signatures.
         if spki.algorithm.oid != RSA_ENCRYPTION {
             return Err(Error::Unrecognized);
@@ -254,7 +255,9 @@ impl EncryptKeyTransport for OpenSslCrypto {
         })()
         .map_err(|e| declined("perform key transport", e))?;
         trace!("OpenSSL performed key transport with {alg:?}");
-        Ok(encrypted)
+        Ok(KeyTransportOutput {
+            encrypted_key: encrypted,
+        })
     }
 }
 

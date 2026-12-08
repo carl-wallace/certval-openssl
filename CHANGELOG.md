@@ -2,6 +2,11 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html), except that
 an increase to the minimum supported Rust version is not treated as a breaking change.
 
+## [Unreleased]
+
+Requires certval-cms 0.1.0-rc.3 and certval 0.2.0-rc.5. `EncryptKeyTransport` returns certval-cms's
+`KeyTransportOutput` rather than the bare encrypted key, as certval-cms 0.1.0-rc.3 requires.
+
 ## [0.1.0-rc.1] - 2026-11-12
 
 Initial release. Calculates SHA-1/224/256/384/512 digests and verifies RSA PKCS #1 v1.5,
